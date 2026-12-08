@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TapFlow</string>
+    <string name="tapflow_accessibility_description">Allows TapFlow to perform screen taps at the coordinates you configure for repetitive tasks. TapFlow does not read screen text, passwords, or personal data.</string>
+</resources>
