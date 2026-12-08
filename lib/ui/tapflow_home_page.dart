@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/models/click_profile.dart';
 import '../core/models/execution_state.dart';
+import '../core/models/platform_capabilities.dart';
 import '../core/models/sequence_step.dart';
 import '../state/tapflow_controller.dart';
 import 'widgets/shortcut_dialog.dart';
@@ -50,7 +51,7 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
           title: const Text('Confirm Unlimited Run'),
           content: Text(
             'This profile is set to run indefinitely until you stop it.\n\n'
-            '${_ctrl.capabilities.canGlobalEmergencyShortcut ? 'Press ${profile.emergencyShortcut} or click Emergency Stop at any time to halt.' : 'Use the Stop button${_ctrl.capabilities.platform.name == 'android' ? ' or the notification Stop action' : ''} to halt.'}',
+            '${_ctrl.capabilities.canGlobalEmergencyShortcut ? 'Press ${profile.emergencyShortcut} or click Emergency Stop at any time to halt.' : 'Use the Stop button${_ctrl.capabilities.platform == TapFlowPlatform.android ? ' or notification Stop action' : ''} to halt.'}',
           ),
           actions: [
             TextButton(
@@ -85,7 +86,6 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
           decoration: const InputDecoration(
             labelText: 'Profile Name',
             hintText: 'e.g. Form Entry Helper',
-            border: OutlineInputBorder(),
           ),
         ),
         actions: [
@@ -110,10 +110,18 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
     }
   }
 
-  Future<void> _openStepEditor({int? index}) async {
+  Future<void> _openStepEditor({int? index, StepType? presetType}) async {
     final profile = _ctrl.activeProfile;
     if (profile == null) return;
-    final initial = index != null ? profile.steps[index] : null;
+    final initial = index != null
+        ? profile.steps[index]
+        : (presetType != null
+            ? SequenceStep(
+                id: DateTime.now().microsecondsSinceEpoch.toString(),
+                type: presetType,
+              )
+            : null);
+
     final edited = await showDialog<SequenceStep>(
       context: context,
       builder: (ctx) => StepEditorDialog(
@@ -130,6 +138,15 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
         await _ctrl.addStep(edited);
       }
     }
+  }
+
+  Future<void> _quickPickCoordinate(int index) async {
+    final profile = _ctrl.activeProfile;
+    if (profile == null || index < 0 || index >= profile.steps.length) return;
+    final coords = await _ctrl.captureCoordinateFromScreen();
+    if (coords == null) return;
+    final step = profile.steps[index];
+    await _ctrl.updateStep(index, step.copyWith(x: coords.x, y: coords.y));
   }
 
   Future<void> _openShortcutDialog() async {
@@ -155,27 +172,44 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
         final isRunning = snap.status == ExecutionStatus.running;
         final isPaused = snap.status == ExecutionStatus.paused;
         final isStopped = snap.status == ExecutionStatus.stopped;
-
         final width = MediaQuery.sizeOf(context).width;
         final isCompactAppBar = width < 960;
         final isNarrow = width < 520;
+        final needsAttentionBanner = !caps.canExecuteSequences;
 
         return Scaffold(
           appBar: AppBar(
+            backgroundColor: const Color(0xFF0F172A),
+            surfaceTintColor: Colors.transparent,
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.touch_app_rounded, size: 24),
-                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.touch_app_rounded,
+                    size: 20,
+                    color: Color(0xFF60A5FA),
+                  ),
+                ),
+                const SizedBox(width: 10),
                 const Flexible(
                   child: Text(
                     'TapFlow',
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w700),
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
                   ),
                 ),
                 const SizedBox(width: 10),
                 _StatusPill(status: snap.status),
+                if (!isCompactAppBar && !needsAttentionBanner) ...[
+                  const SizedBox(width: 8),
+                  _PlatformChip(capabilities: caps),
+                ],
               ],
             ),
             actions: [
@@ -186,7 +220,7 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
                   padding: const EdgeInsets.only(right: 8),
                   child: ActionChip(
                     avatar: const Icon(Icons.keyboard_rounded, size: 16),
-                    label: Text('Stop Key: ${profile.emergencyShortcut}'),
+                    label: Text(profile.emergencyShortcut),
                     tooltip: 'Change emergency-stop shortcut',
                     onPressed: isStopped ? _openShortcutDialog : null,
                   ),
@@ -195,7 +229,7 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
                 padding: const EdgeInsets.only(right: 12),
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: Colors.red.shade700,
+                    backgroundColor: const Color(0xFFDC2626),
                     foregroundColor: Colors.white,
                   ),
                   onPressed: isStopped ? null : _ctrl.emergencyStop,
@@ -211,61 +245,73 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 900;
                     return SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _PlatformBanner(
-                            capabilities: caps,
-                            onOpenSettings: _ctrl.openPermissionSettings,
-                            onRefresh: _ctrl.refreshCapabilities,
-                          ),
-                          if (_ctrl.shortcutError != null) ...[
+                          if (needsAttentionBanner) ...[
+                            _PlatformBanner(
+                              capabilities: caps,
+                              onOpenSettings: _ctrl.openPermissionSettings,
+                              onRefresh: _ctrl.refreshCapabilities,
+                            ),
                             const SizedBox(height: 12),
+                          ],
+                          if (_ctrl.shortcutError != null) ...[
                             _ErrorBanner(
                               message: _ctrl.shortcutError!,
                               onDismiss: null,
                             ),
-                          ],
-                          if (_ctrl.bannerError != null || snap.lastError != null) ...[
                             const SizedBox(height: 12),
+                          ],
+                          if (_ctrl.bannerError != null ||
+                              snap.lastError != null) ...[
                             _ErrorBanner(
                               message: _ctrl.bannerError ?? snap.lastError!,
                               onDismiss: _ctrl.clearBannerError,
                             ),
+                            const SizedBox(height: 12),
                           ],
-                          const SizedBox(height: 14),
                           _ProfileBar(
                             profiles: _ctrl.profiles,
                             selectedIndex: _ctrl.selectedProfileIndex,
                             isStopped: isStopped,
                             onSelect: _ctrl.selectProfile,
-                            onCreate: () => _showProfileNameDialog(isRename: false),
-                            onRename: () => _showProfileNameDialog(isRename: true),
+                            onCreate: () =>
+                                _showProfileNameDialog(isRename: false),
+                            onRename: () =>
+                                _showProfileNameDialog(isRename: true),
                             onDelete: _ctrl.profiles.length > 1 && isStopped
                                 ? _ctrl.deleteActiveProfile
                                 : null,
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 14),
                           if (profile != null)
                             isWide
                                 ? Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Expanded(
                                         flex: 3,
                                         child: _SequencePanel(
                                           profile: profile,
                                           snapshot: snap,
+                                          capabilities: caps,
                                           isStopped: isStopped,
-                                          onAdd: () => _openStepEditor(),
-                                          onEdit: (i) => _openStepEditor(index: i),
+                                          onQuickAdd: (t) =>
+                                              _openStepEditor(presetType: t),
+                                          onEdit: (i) =>
+                                              _openStepEditor(index: i),
+                                          onPickLocation: _quickPickCoordinate,
                                           onDelete: _ctrl.removeStep,
-                                          onMoveUp: (i) => _ctrl.moveStep(i, i - 1),
-                                          onMoveDown: (i) => _ctrl.moveStep(i, i + 1),
+                                          onMoveUp: (i) =>
+                                              _ctrl.moveStep(i, i - 1),
+                                          onMoveDown: (i) =>
+                                              _ctrl.moveStep(i, i + 1),
                                         ),
                                       ),
-                                      const SizedBox(width: 16),
+                                      const SizedBox(width: 14),
                                       Expanded(
                                         flex: 2,
                                         child: _ControlsAndTelemetryPanel(
@@ -283,7 +329,9 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
                                           onPause: _ctrl.pauseSequence,
                                           onResume: _ctrl.resumeSequence,
                                           onStop: _ctrl.stopSequence,
-                                          onUpdateRunLimit: _ctrl.updateRunLimit,
+                                          onUpdateRunLimit:
+                                              _ctrl.updateRunLimit,
+                                          onEditShortcut: _openShortcutDialog,
                                         ),
                                       ),
                                     ],
@@ -306,17 +354,24 @@ class _TapFlowHomePageState extends State<TapFlowHomePage> {
                                         onResume: _ctrl.resumeSequence,
                                         onStop: _ctrl.stopSequence,
                                         onUpdateRunLimit: _ctrl.updateRunLimit,
+                                        onEditShortcut: _openShortcutDialog,
                                       ),
-                                      const SizedBox(height: 16),
+                                      const SizedBox(height: 14),
                                       _SequencePanel(
                                         profile: profile,
                                         snapshot: snap,
+                                        capabilities: caps,
                                         isStopped: isStopped,
-                                        onAdd: () => _openStepEditor(),
-                                        onEdit: (i) => _openStepEditor(index: i),
+                                        onQuickAdd: (t) =>
+                                            _openStepEditor(presetType: t),
+                                        onEdit: (i) =>
+                                            _openStepEditor(index: i),
+                                        onPickLocation: _quickPickCoordinate,
                                         onDelete: _ctrl.removeStep,
-                                        onMoveUp: (i) => _ctrl.moveStep(i, i - 1),
-                                        onMoveDown: (i) => _ctrl.moveStep(i, i + 1),
+                                        onMoveUp: (i) =>
+                                            _ctrl.moveStep(i, i - 1),
+                                        onMoveDown: (i) =>
+                                            _ctrl.moveStep(i, i + 1),
                                       ),
                                     ],
                                   ),
@@ -344,18 +399,18 @@ class _StatusPill extends StatelessWidget {
 
     switch (status) {
       case ExecutionStatus.running:
-        bg = Colors.green.shade100;
-        fg = Colors.green.shade900;
+        bg = const Color(0xFF064E3B);
+        fg = const Color(0xFF34D399);
         icon = Icons.play_circle_filled_rounded;
         break;
       case ExecutionStatus.paused:
-        bg = Colors.amber.shade100;
-        fg = Colors.amber.shade900;
+        bg = const Color(0xFF78350F);
+        fg = const Color(0xFFFBBF24);
         icon = Icons.pause_circle_filled_rounded;
         break;
       case ExecutionStatus.stopped:
-        bg = Colors.grey.shade200;
-        fg = Colors.grey.shade800;
+        bg = const Color(0xFF1E293B);
+        fg = const Color(0xFF94A3B8);
         icon = Icons.stop_circle_outlined;
         break;
     }
@@ -365,19 +420,53 @@ class _StatusPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 16, color: fg),
+          Icon(icon, size: 14, color: fg),
           const SizedBox(width: 6),
           Text(
             status.displayName,
             style: TextStyle(
               color: fg,
               fontWeight: FontWeight.w600,
-              fontSize: 13,
+              fontSize: 12,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlatformChip extends StatelessWidget {
+  const _PlatformChip({required this.capabilities});
+
+  final PlatformCapabilities capabilities;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.verified_user_rounded,
+            size: 13,
+            color: Color(0xFF34D399),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '${capabilities.platform.displayName} Ready',
+            style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
           ),
         ],
       ),
@@ -392,56 +481,48 @@ class _PlatformBanner extends StatelessWidget {
     required this.onRefresh,
   });
 
-  final dynamic capabilities;
+  final PlatformCapabilities capabilities;
   final VoidCallback onOpenSettings;
   final VoidCallback onRefresh;
 
   @override
   Widget build(BuildContext context) {
-    final bool ready = capabilities.canExecuteSequences as bool;
-    final Color borderColor =
-        ready ? Colors.green.shade300 : Colors.orange.shade300;
-    final Color bgColor =
-        ready ? Colors.green.shade50 : Colors.orange.shade50;
-    final IconData icon =
-        ready ? Icons.verified_user_rounded : Icons.info_outline_rounded;
-
     return Card(
-      color: bgColor,
+      color: const Color(0xFF451A03).withValues(alpha: 0.55),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: borderColor),
+        side: const BorderSide(color: Color(0xFFD97706)),
       ),
-      elevation: 0,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(
-              icon,
-              color: ready ? Colors.green.shade800 : Colors.orange.shade900,
-            ),
+            const Icon(Icons.info_outline_rounded, color: Color(0xFFFBBF24)),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    capabilities.statusHeadline as String,
+                    capabilities.statusHeadline,
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 15,
+                      color: Color(0xFFFEF3C7),
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(capabilities.permissionExplanation as String),
+                  Text(
+                    capabilities.permissionExplanation,
+                    style: const TextStyle(color: Color(0xFFFDE68A)),
+                  ),
                   if (capabilities.limitationNotice != null) ...[
                     const SizedBox(height: 4),
                     Text(
-                      capabilities.limitationNotice as String,
-                      style: TextStyle(
-                        color: Colors.grey.shade800,
+                      capabilities.limitationNotice!,
+                      style: const TextStyle(
+                        color: Color(0xFFFCD34D),
                         fontSize: 13,
                       ),
                     ),
@@ -449,7 +530,7 @@ class _PlatformBanner extends StatelessWidget {
                 ],
               ),
             ),
-            if (capabilities.canOpenPermissionSettings as bool) ...[
+            if (capabilities.canOpenPermissionSettings) ...[
               const SizedBox(width: 8),
               Column(
                 children: [
@@ -460,7 +541,7 @@ class _PlatformBanner extends StatelessWidget {
                   const SizedBox(height: 4),
                   TextButton(
                     onPressed: onRefresh,
-                    child: const Text('Refresh Status'),
+                    child: const Text('Refresh'),
                   ),
                 ],
               ),
@@ -480,22 +561,30 @@ class _ErrorBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialBanner(
-      backgroundColor: Colors.red.shade50,
-      leading: Icon(Icons.error_outline, color: Colors.red.shade800),
-      content: Text(
-        message,
-        style: TextStyle(color: Colors.red.shade900),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF450A0A),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFEF4444)),
       ),
-      actions: [
-        if (onDismiss != null)
-          TextButton(
-            onPressed: onDismiss,
-            child: const Text('Dismiss'),
-          )
-        else
-          const SizedBox.shrink(),
-      ],
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: Color(0xFFF87171)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(color: Color(0xFFFECACA)),
+            ),
+          ),
+          if (onDismiss != null)
+            TextButton(
+              onPressed: onDismiss,
+              child: const Text('Dismiss'),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -523,24 +612,26 @@ class _ProfileBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         child: Wrap(
-          spacing: 12,
-          runSpacing: 10,
+          spacing: 10,
+          runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             const Text(
-              'Profile:',
-              style: TextStyle(fontWeight: FontWeight.w600),
+              'Profile',
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF94A3B8),
+              ),
             ),
             SizedBox(
-              width: 260,
+              width: 240,
               child: DropdownButtonFormField<int>(
                 initialValue: selectedIndex,
                 isExpanded: true,
                 isDense: true,
                 decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
                   contentPadding:
                       EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 ),
@@ -562,18 +653,18 @@ class _ProfileBar extends StatelessWidget {
             ),
             OutlinedButton.icon(
               onPressed: isStopped ? onCreate : null,
-              icon: const Icon(Icons.add),
-              label: const Text('New Profile'),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('New'),
             ),
             OutlinedButton.icon(
               onPressed: isStopped ? onRename : null,
-              icon: const Icon(Icons.edit_outlined),
+              icon: const Icon(Icons.edit_outlined, size: 16),
               label: const Text('Rename'),
             ),
             IconButton(
               tooltip: 'Delete Profile',
               onPressed: onDelete,
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(Icons.delete_outline, size: 18),
             ),
           ],
         ),
@@ -586,9 +677,11 @@ class _SequencePanel extends StatelessWidget {
   const _SequencePanel({
     required this.profile,
     required this.snapshot,
+    required this.capabilities,
     required this.isStopped,
-    required this.onAdd,
+    required this.onQuickAdd,
     required this.onEdit,
+    required this.onPickLocation,
     required this.onDelete,
     required this.onMoveUp,
     required this.onMoveDown,
@@ -596,9 +689,11 @@ class _SequencePanel extends StatelessWidget {
 
   final ClickProfile profile;
   final ExecutionSnapshot snapshot;
+  final PlatformCapabilities capabilities;
   final bool isStopped;
-  final VoidCallback onAdd;
+  final ValueChanged<StepType> onQuickAdd;
   final ValueChanged<int> onEdit;
+  final ValueChanged<int> onPickLocation;
   final ValueChanged<int> onDelete;
   final ValueChanged<int> onMoveUp;
   final ValueChanged<int> onMoveDown;
@@ -611,31 +706,62 @@ class _SequencePanel extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 const Text(
-                  'Action Sequence',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  'Sequence',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
-                FilledButton.icon(
-                  onPressed: isStopped ? onAdd : null,
-                  icon: const Icon(Icons.add_circle_outline),
-                  label: const Text('Add Step'),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed:
+                          isStopped ? () => onQuickAdd(StepType.click) : null,
+                      icon: const Icon(Icons.ads_click_rounded, size: 16),
+                      label: const Text('+ Click'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed:
+                          isStopped ? () => onQuickAdd(StepType.wait) : null,
+                      icon: const Icon(Icons.hourglass_bottom_rounded, size: 16),
+                      label: const Text('+ Wait'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: isStopped
+                          ? () => onQuickAdd(StepType.repeatStep)
+                          : null,
+                      icon: const Icon(Icons.repeat_rounded, size: 16),
+                      label: const Text('+ Repeat'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed:
+                          isStopped ? () => onQuickAdd(StepType.pause) : null,
+                      icon: const Icon(Icons.pause_rounded, size: 16),
+                      label: const Text('+ Pause'),
+                    ),
+                  ],
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             if (profile.steps.isEmpty)
               Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: Colors.grey.shade100,
+                  color: const Color(0xFF0F172A),
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF334155)),
                 ),
                 child: const Text(
-                  'No steps yet. Click "Add Step" to add a Click, Wait, Repeat, or Pause action.',
+                  'No steps yet. Use "+ Click" or "+ Wait" above to build your sequence.',
                   textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF94A3B8)),
                 ),
               )
             else
@@ -649,56 +775,101 @@ class _SequencePanel extends StatelessWidget {
                   final isActive = snapshot.status != ExecutionStatus.stopped &&
                       snapshot.currentStepIndex == index;
                   return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
                     decoration: BoxDecoration(
                       color: isActive
-                          ? Theme.of(context).colorScheme.primaryContainer
-                          : Colors.grey.shade50,
+                          ? const Color(0xFF1D4ED8).withValues(alpha: 0.25)
+                          : const Color(0xFF0F172A),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: isActive
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.grey.shade300,
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF334155),
                       ),
                     ),
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        child: Text('${index + 1}'),
-                      ),
-                      title: Text(
-                        step.effectiveLabel(index),
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(_describeStep(step)),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Move Up',
-                            onPressed: isStopped && index > 0
-                                ? () => onMoveUp(index)
-                                : null,
-                            icon: const Icon(Icons.arrow_upward, size: 18),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          IconButton(
-                            tooltip: 'Move Down',
-                            onPressed:
-                                isStopped && index < profile.steps.length - 1
-                                    ? () => onMoveDown(index)
-                                    : null,
-                            icon: const Icon(Icons.arrow_downward, size: 18),
+                          child: Text(
+                            '${index + 1}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
                           ),
-                          IconButton(
-                            tooltip: 'Edit Step',
-                            onPressed: isStopped ? () => onEdit(index) : null,
-                            icon: const Icon(Icons.edit_outlined, size: 18),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                step.effectiveLabel(index),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _describeStep(step),
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            tooltip: 'Delete Step',
-                            onPressed: isStopped ? () => onDelete(index) : null,
-                            icon: const Icon(Icons.delete_outline, size: 18),
+                        ),
+                        if (step.type == StepType.click &&
+                            capabilities.canCaptureScreenCoordinates)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: ActionChip(
+                              avatar: const Icon(Icons.my_location, size: 14),
+                              label: const Text('Pick'),
+                              tooltip: 'Pick new screen coordinate',
+                              onPressed: isStopped
+                                  ? () => onPickLocation(index)
+                                  : null,
+                            ),
                           ),
-                        ],
-                      ),
+                        IconButton(
+                          tooltip: 'Move Up',
+                          onPressed: isStopped && index > 0
+                              ? () => onMoveUp(index)
+                              : null,
+                          icon: const Icon(Icons.arrow_upward, size: 17),
+                        ),
+                        IconButton(
+                          tooltip: 'Move Down',
+                          onPressed:
+                              isStopped && index < profile.steps.length - 1
+                                  ? () => onMoveDown(index)
+                                  : null,
+                          icon: const Icon(Icons.arrow_downward, size: 17),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit Step',
+                          onPressed: isStopped ? () => onEdit(index) : null,
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete Step',
+                          onPressed: isStopped ? () => onDelete(index) : null,
+                          icon: const Icon(Icons.delete_outline, size: 17),
+                        ),
+                      ],
                     ),
                   );
                 },
@@ -712,15 +883,14 @@ class _SequencePanel extends StatelessWidget {
   String _describeStep(SequenceStep step) {
     switch (step.type) {
       case StepType.click:
-        return '${step.button.displayName} at (${step.x}, ${step.y}) • '
-            'Before ${step.delayBeforeMs}ms, After ${step.delayAfterMs}ms • '
-            'Repeat ×${step.repeatCount}';
+        return '${step.button.displayName} • (${step.x}, ${step.y}) • '
+            'Delay ${step.delayBeforeMs}/${step.delayAfterMs}ms • ×${step.repeatCount}';
       case StepType.wait:
-        return 'Wait ${step.durationMs}ms • Repeat ×${step.repeatCount}';
+        return 'Wait ${step.durationMs}ms • ×${step.repeatCount}';
       case StepType.repeatStep:
         return 'Repeats Step ${step.targetStepIndex + 1} ×${step.repeatCount}';
       case StepType.pause:
-        return 'Pauses sequence until Resume is clicked';
+        return 'Pauses until Resume';
     }
   }
 }
@@ -740,10 +910,11 @@ class _ControlsAndTelemetryPanel extends StatefulWidget {
     required this.onResume,
     required this.onStop,
     required this.onUpdateRunLimit,
+    required this.onEditShortcut,
   });
 
   final ClickProfile profile;
-  final dynamic capabilities;
+  final PlatformCapabilities capabilities;
   final ExecutionSnapshot snapshot;
   final List<String> validationErrors;
   final String elapsedText;
@@ -755,6 +926,7 @@ class _ControlsAndTelemetryPanel extends StatefulWidget {
   final VoidCallback onResume;
   final VoidCallback onStop;
   final ValueChanged<RunLimit> onUpdateRunLimit;
+  final VoidCallback onEditShortcut;
 
   @override
   State<_ControlsAndTelemetryPanel> createState() =>
@@ -789,7 +961,7 @@ class _ControlsAndTelemetryPanelState
 
   @override
   Widget build(BuildContext context) {
-    final canExecute = widget.capabilities.canExecuteSequences as bool;
+    final canExecute = widget.capabilities.canExecuteSequences;
     final limit = widget.profile.runLimit;
     final snap = widget.snapshot;
 
@@ -802,46 +974,69 @@ class _ControlsAndTelemetryPanelState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Run Controls',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    FilledButton.icon(
-                      onPressed:
-                          canExecute && widget.isStopped ? widget.onStart : null,
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('Start'),
+                    const Text(
+                      'Controls',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                     ),
-                    if (widget.isRunning)
-                      FilledButton.tonalIcon(
-                        onPressed: widget.onPause,
-                        icon: const Icon(Icons.pause_rounded),
-                        label: const Text('Pause'),
+                    if (widget.capabilities.canGlobalEmergencyShortcut)
+                      TextButton.icon(
+                        onPressed:
+                            widget.isStopped ? widget.onEditShortcut : null,
+                        icon: const Icon(Icons.keyboard_rounded, size: 15),
+                        label: Text(widget.profile.emergencyShortcut),
                       ),
-                    if (widget.isPaused)
-                      FilledButton.tonalIcon(
-                        onPressed: widget.onResume,
-                        icon: const Icon(Icons.play_arrow_rounded),
-                        label: const Text('Resume'),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: !widget.isStopped ? widget.onStop : null,
-                      icon: const Icon(Icons.stop_rounded),
-                      label: const Text('Stop'),
-                    ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: canExecute && widget.isStopped
+                            ? widget.onStart
+                            : null,
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text('Start'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (widget.isRunning)
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: widget.onPause,
+                          icon: const Icon(Icons.pause_rounded),
+                          label: const Text('Pause'),
+                        ),
+                      ),
+                    if (widget.isPaused)
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: widget.onResume,
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: const Text('Resume'),
+                        ),
+                      ),
+                    if (!widget.isStopped) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: widget.onStop,
+                          icon: const Icon(Icons.stop_rounded),
+                          label: const Text('Stop'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 14),
                 DropdownButtonFormField<RunLimitMode>(
                   initialValue: limit.mode,
                   decoration: const InputDecoration(
-                    labelText: 'Overall Run Limit',
-                    border: OutlineInputBorder(),
+                    labelText: 'Run Limit',
                   ),
                   items: RunLimitMode.values
                       .map(
@@ -860,18 +1055,17 @@ class _ControlsAndTelemetryPanelState
                       : null,
                 ),
                 if (!limit.isUnlimited) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: _limitValueCtrl,
                     enabled: widget.isStopped,
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(
                       labelText: limit.mode == RunLimitMode.cycles
-                          ? 'Number of Cycles'
+                          ? 'Cycles'
                           : limit.mode == RunLimitMode.clicks
-                              ? 'Maximum Clicks'
-                              : 'Maximum Seconds',
-                      border: const OutlineInputBorder(),
+                              ? 'Max Clicks'
+                              : 'Max Seconds',
                     ),
                     onChanged: (val) {
                       final parsed = int.tryParse(val.trim());
@@ -885,7 +1079,7 @@ class _ControlsAndTelemetryPanelState
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -893,42 +1087,61 @@ class _ControlsAndTelemetryPanelState
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Live Status & Telemetry',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  'Live Telemetry',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 12),
-                _TelemetryRow(
-                  label: 'Current Step',
-                  value: snap.currentStepIndex >= 0
-                      ? '#${snap.currentStepIndex + 1} — ${snap.currentStepLabel}'
-                      : snap.currentStepLabel,
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StatTile(
+                        label: 'Current Step',
+                        value: snap.currentStepIndex >= 0
+                            ? '#${snap.currentStepIndex + 1}'
+                            : 'Idle',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _StatTile(
+                        label: 'Coordinates',
+                        value: snap.currentX != null && snap.currentY != null
+                            ? '${snap.currentX}, ${snap.currentY}'
+                            : '—',
+                      ),
+                    ),
+                  ],
                 ),
-                _TelemetryRow(
-                  label: 'Coordinates',
-                  value: snap.currentX != null && snap.currentY != null
-                      ? '(${snap.currentX}, ${snap.currentY})'
-                      : '—',
-                ),
-                _TelemetryRow(
-                  label: 'Elapsed Time',
-                  value: widget.elapsedText,
-                ),
-                _TelemetryRow(
-                  label: 'Completed Clicks',
-                  value: '${snap.completedClicks}',
-                ),
-                _TelemetryRow(
-                  label: 'Completed Cycles',
-                  value: '${snap.completedCycles}',
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StatTile(
+                        label: 'Elapsed',
+                        value: widget.elapsedText,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _StatTile(
+                        label: 'Clicks / Cycles',
+                        value: '${snap.completedClicks} / ${snap.completedCycles}',
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
         if (widget.validationErrors.isNotEmpty) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Card(
-            color: Colors.amber.shade50,
+            color: const Color(0xFF451A03).withValues(alpha: 0.45),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFFD97706)),
+            ),
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -936,13 +1149,19 @@ class _ControlsAndTelemetryPanelState
                 children: [
                   const Text(
                     'Check Settings',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFFDE68A),
+                    ),
                   ),
                   const SizedBox(height: 6),
                   ...widget.validationErrors.map(
                     (e) => Padding(
                       padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('• $e'),
+                      child: Text(
+                        '• $e',
+                        style: const TextStyle(color: Color(0xFFFCD34D)),
+                      ),
                     ),
                   ),
                 ],
@@ -955,26 +1174,33 @@ class _ControlsAndTelemetryPanelState
   }
 }
 
-class _TelemetryRow extends StatelessWidget {
-  const _TelemetryRow({required this.label, required this.value});
+class _StatTile extends StatelessWidget {
+  const _StatTile({required this.label, required this.value});
 
   final String label;
   final String value;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             label,
-            style: TextStyle(color: Colors.grey.shade700),
+            style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
           ),
+          const SizedBox(height: 4),
           Text(
             value,
-            style: const TextStyle(fontWeight: FontWeight.w600),
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
           ),
         ],
       ),

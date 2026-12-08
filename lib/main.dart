@@ -38,21 +38,38 @@ class _TapFlowAppState extends State<TapFlowApp> {
 
   @override
   Widget build(BuildContext context) {
+    const seed = Color(0xFF3B82F6);
     return MaterialApp(
       title: 'TapFlow',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2563EB),
-          brightness: Brightness.light,
+          seedColor: seed,
+          brightness: Brightness.dark,
         ),
+        scaffoldBackgroundColor: const Color(0xFF0F172A),
         useMaterial3: true,
         cardTheme: CardThemeData(
+          color: const Color(0xFF1E293B),
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: Colors.grey.shade300),
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xFF334155)),
           ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: const Color(0xFF0F172A),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xFF334155)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: Color(0xFF334155)),
+          ),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         ),
       ),
       home: TapFlowHomePage(controller: _controller),

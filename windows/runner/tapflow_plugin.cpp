@@ -255,48 +255,160 @@ void TapFlowPlugin::HandleMethodCall(
     return;
   }
 
+  if (method == "getCursorPosition") {
+    POINT pt = {0, 0};
+    if (GetCursorPos(&pt)) {
+      flutter::EncodableMap map;
+      map[flutter::EncodableValue("x")] = flutter::EncodableValue(static_cast<int32_t>(pt.x));
+      map[flutter::EncodableValue("y")] = flutter::EncodableValue(static_cast<int32_t>(pt.y));
+      result->Success(flutter::EncodableValue(map));
+    } else {
+      result->Success(flutter::EncodableValue());
+    }
+    return;
+  }
+
   if (method == "captureNextCoordinate") {
     if (capturing_.exchange(true)) {
       result->Success(flutter::EncodableValue());
       return;
-    }
-    int timeout_sec = 10;
-    if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
-      auto it = args->find(flutter::EncodableValue("timeoutSeconds"));
-      if (it != args->end() && std::holds_alternative<int32_t>(it->second)) {
-        timeout_sec = std::max(2, std::min(30, std::get<int32_t>(it->second)));
-      }
     }
 
     auto shared_result =
         std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             result.release());
 
-    std::thread([this, timeout_sec, shared_result]() {
-      // Wait briefly so the click on the "Capture" button itself finishes.
-      Sleep(350);
-      const DWORD deadline = GetTickCount() + static_cast<DWORD>(timeout_sec * 1000);
-      bool captured = false;
-      POINT pt = {0, 0};
+    std::thread([this, shared_result]() {
+      struct PickerState {
+        bool done = false;
+        bool captured = false;
+        POINT pt = {0, 0};
+        POINT hover = {0, 0};
+      } state;
 
-      while (capturing_ && GetTickCount() < deadline) {
-        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
-          if (GetCursorPos(&pt)) {
-            captured = true;
+      const wchar_t* kClassName = L"TapFlowScreenPickerOverlay";
+      HINSTANCE hInst = GetModuleHandle(nullptr);
+
+      WNDCLASSW wc = {};
+      wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wParam,
+                          LPARAM lParam) -> LRESULT {
+        auto* st = reinterpret_cast<PickerState*>(
+            GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        switch (msg) {
+          case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(
+                hwnd, GWLP_USERDATA,
+                reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return 0;
           }
-          break;
+          case WM_SETCURSOR:
+            SetCursor(LoadCursor(nullptr, IDC_CROSS));
+            return TRUE;
+          case WM_MOUSEMOVE:
+            if (st) {
+              GetCursorPos(&st->hover);
+              InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+          case WM_LBUTTONDOWN:
+            if (st) {
+              GetCursorPos(&st->pt);
+              st->captured = true;
+              st->done = true;
+              DestroyWindow(hwnd);
+            }
+            return 0;
+          case WM_RBUTTONDOWN:
+            if (st) {
+              st->captured = false;
+              st->done = true;
+              DestroyWindow(hwnd);
+            }
+            return 0;
+          case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE && st) {
+              st->captured = false;
+              st->done = true;
+              DestroyWindow(hwnd);
+            }
+            return 0;
+          case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(15, 23, 42));
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+
+            if (st) {
+              POINT local = st->hover;
+              ScreenToClient(hwnd, &local);
+
+              wchar_t buf[128];
+              wsprintfW(buf, L"Click to pick (%d, %d)  |  ESC / Right-click to cancel",
+                        st->hover.x, st->hover.y);
+
+              SetBkMode(hdc, OPAQUE);
+              SetBkColor(hdc, RGB(37, 99, 235));
+              SetTextColor(hdc, RGB(255, 255, 255));
+              int tx = local.x + 18;
+              int ty = local.y + 18;
+              if (tx + 360 > rc.right) tx = local.x - 360;
+              if (ty + 32 > rc.bottom) ty = local.y - 36;
+              TextOutW(hdc, tx, ty, buf, lstrlenW(buf));
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+          }
+          case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
         }
-        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
-          break;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+      };
+      wc.hInstance = hInst;
+      wc.lpszClassName = kClassName;
+      wc.hCursor = LoadCursor(nullptr, IDC_CROSS);
+      RegisterClassW(&wc);
+
+      const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+      GetCursorPos(&state.hover);
+
+      HWND overlay = CreateWindowExW(
+          WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+          kClassName, L"TapFlow Picker", WS_POPUP,
+          vx, vy, vw, vh,
+          nullptr, nullptr, hInst, &state);
+
+      if (overlay != nullptr) {
+        SetLayeredWindowAttributes(overlay, 0, 95, LWA_ALPHA);
+        ShowWindow(overlay, SW_SHOW);
+        UpdateWindow(overlay);
+
+        MSG msg;
+        while (!state.done && capturing_ && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+          TranslateMessage(&msg);
+          DispatchMessageW(&msg);
         }
-        Sleep(20);
+        if (IsWindow(overlay)) {
+          DestroyWindow(overlay);
+        }
       }
 
+      UnregisterClassW(kClassName, hInst);
       capturing_ = false;
-      if (captured) {
+
+      if (state.captured) {
         flutter::EncodableMap map;
-        map[flutter::EncodableValue("x")] = flutter::EncodableValue(static_cast<int32_t>(pt.x));
-        map[flutter::EncodableValue("y")] = flutter::EncodableValue(static_cast<int32_t>(pt.y));
+        map[flutter::EncodableValue("x")] =
+            flutter::EncodableValue(static_cast<int32_t>(state.pt.x));
+        map[flutter::EncodableValue("y")] =
+            flutter::EncodableValue(static_cast<int32_t>(state.pt.y));
         shared_result->Success(flutter::EncodableValue(map));
       } else {
         shared_result->Success(flutter::EncodableValue());
