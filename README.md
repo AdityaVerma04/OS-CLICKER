@@ -27,7 +27,7 @@
 | **Windows** | Yes (`SendInput`) | Yes (`GetCursorPos` + click) | Yes (`RegisterHotKey`, default `Ctrl+Alt+F4`) | Full support across monitors. |
 | **macOS** | Yes (`CGEvent`) | Yes (`NSEvent` global monitor) | Yes (Carbon `RegisterEventHotKey`) | Requires **Accessibility** permission in System Settings. |
 | **Linux (X11)** | Yes (`XTest`) | Yes (`XGrabPointer`) | Yes (`XGrabKey`) | Requires X11 (`libx11-dev`, `libxtst-dev`). |
-| **Linux (Wayland)** | No (Restricted) | No (Restricted) | No (Restricted) | Wayland blocks cross-app clicking and global hotkeys. TapFlow detects Wayland and enters Limited Mode; switch to an X11 session for live clicking. |
+| **Linux (Wayland / GNOME)** | Yes (via `ydotool`) | No (Manual X/Y entry) | No (In-app Stop / GNOME shortcut) | Requires `ydotool` + `/dev/uinput` access (see below). Or log into an **Ubuntu on Xorg** session for full capture & hotkeys. |
 | **Android** | Yes (`AccessibilityService`) | No (Manual X/Y entry) | No (In-app + Notification Stop) | Requires explicitly enabling **TapFlow** in Android Accessibility Settings. Includes an ongoing notification with a one-tap **Stop Sequence** button. |
 | **iOS** | **No** | **No** | **No** | **Limited Mode (Sequence Designer Only):** iOS does not permit apps to click inside other apps. Disabled controls stay inactive and are clearly explained. |
 
@@ -94,6 +94,25 @@ flutter run -d ios
 ---
 
 ## Permissions Setup
+
+### Linux (Ubuntu + GNOME Wayland)
+1. Install `ydotool`:
+   ```bash
+   sudo apt update && sudo apt install -y ydotool
+   ```
+2. Grant your user access to `/dev/uinput` (so `ydotool` can send clicks without `sudo`):
+   ```bash
+   echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/80-uinput.rules
+   sudo usermod -aG input "$USER"
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   ```
+   Log out and back in for the `input` group membership to take effect.
+3. On Ubuntu 24.04+, start the `ydotoold` user service if required:
+   ```bash
+   systemctl --user enable --now ydotool
+   ```
+4. Launch TapFlow—it will automatically detect `ydotool` and show **Linux (Wayland / GNOME) • ydotool Ready**.
+   - *(Tip: For a global emergency stop on GNOME Wayland, open **Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts** and bind a key like `Ctrl+Alt+F4` to `pkill -f tapflow`, or use the in-app **Emergency Stop** button. Alternatively, choose **Ubuntu on Xorg** at the login screen for native coordinate capture and global shortcuts without `ydotool`.)*
 
 ### macOS
 1. Launch TapFlow. If Accessibility is not yet granted, click **Open Settings** in the top banner (or open **System Settings → Privacy & Security → Accessibility**).

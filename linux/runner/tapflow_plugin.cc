@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #ifdef HAVE_X11_XTEST
@@ -32,6 +33,47 @@ bool IsWaylandSession() {
     return true;
   }
   return false;
+}
+
+bool HasYdotoolReady() {
+  gchar* bin = g_find_program_in_path("ydotool");
+  if (bin == nullptr) return false;
+  g_free(bin);
+
+  if (access("/dev/uinput", W_OK) == 0) return true;
+  const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+  if (runtime_dir != nullptr) {
+    std::string sock = std::string(runtime_dir) + "/.ydotool_socket";
+    if (access(sock.c_str(), W_OK) == 0) return true;
+  }
+  if (access("/tmp/.ydotool_socket", W_OK) == 0) return true;
+  return false;
+}
+
+bool PerformWaylandYdotoolClick(int x, int y, const std::string& button) {
+  std::string x_str = std::to_string(std::max(0, x));
+  std::string y_str = std::to_string(std::max(0, y));
+  const char* move_argv[] = {
+      "ydotool", "mousemove", "--absolute", "-x", x_str.c_str(), "-y", y_str.c_str(), nullptr
+  };
+  gint move_status = 0;
+  if (!g_spawn_sync(nullptr, const_cast<gchar**>(move_argv), nullptr,
+                    G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr,
+                    &move_status, nullptr) ||
+      move_status != 0) {
+    return false;
+  }
+
+  const char* btn_code = "0xC0";  // Left click (down+up)
+  if (button == "right") btn_code = "0xC1";
+  else if (button == "middle") btn_code = "0xC2";
+
+  const char* click_argv[] = {"ydotool", "click", btn_code, nullptr};
+  gint click_status = 0;
+  return g_spawn_sync(nullptr, const_cast<gchar**>(click_argv), nullptr,
+                      G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr,
+                      &click_status, nullptr) &&
+         click_status == 0;
 }
 
 std::string ToLower(std::string s) {
@@ -115,41 +157,56 @@ bool ParseX11Shortcut(const std::string& shortcut, unsigned int* mods,
 
 FlValue* BuildCapabilities() {
   const bool wayland = IsWaylandSession();
+  const bool ydotool_ready = wayland && HasYdotoolReady();
 #ifdef HAVE_X11_XTEST
   const bool xtest_ready = !wayland;
 #else
   const bool xtest_ready = false;
 #endif
+  const bool can_click = xtest_ready || ydotool_ready;
 
   FlValue* map = fl_value_new_map();
   fl_value_set_string_take(map, "platform", fl_value_new_string("linux"));
-  fl_value_set_string_take(map, "canClick", fl_value_new_bool(xtest_ready));
+  fl_value_set_string_take(map, "canClick", fl_value_new_bool(can_click));
   fl_value_set_string_take(map, "canCaptureScreenCoordinates",
                            fl_value_new_bool(xtest_ready));
   fl_value_set_string_take(map, "canGlobalEmergencyShortcut",
                            fl_value_new_bool(xtest_ready));
   fl_value_set_string_take(map, "requiresExplicitPermission",
-                           fl_value_new_bool(false));
-  fl_value_set_string_take(map, "hasPermission", fl_value_new_bool(xtest_ready));
+                           fl_value_new_bool(wayland && !ydotool_ready));
+  fl_value_set_string_take(map, "hasPermission", fl_value_new_bool(can_click));
   fl_value_set_string_take(map, "isLimitedMode", fl_value_new_bool(!xtest_ready));
   fl_value_set_string_take(map, "canOpenPermissionSettings",
                            fl_value_new_bool(false));
   fl_value_set_string_take(map, "isWayland", fl_value_new_bool(wayland));
 
-  if (wayland) {
+  if (wayland && ydotool_ready) {
     fl_value_set_string_take(
         map, "statusHeadline",
-        fl_value_new_string("Linux (Wayland) • Limited Mode"));
+        fl_value_new_string("Linux (Wayland / GNOME) • ydotool Ready"));
     fl_value_set_string_take(
         map, "permissionExplanation",
         fl_value_new_string(
-            "Wayland isolates apps and blocks cross-app screen clicking and global hotkeys. "
-            "Switch to an X11 desktop session to enable live clicking."));
+            "Using ydotool (/dev/uinput) for screen-coordinate clicking on Wayland."));
     fl_value_set_string_take(
         map, "limitationNotice",
         fl_value_new_string(
-            "Live clicking and global emergency shortcuts are unavailable under Wayland. "
-            "You can still create and save sequences, or log into an X11 session."));
+            "Wayland blocks background coordinate capture and global hotkeys. "
+            "Enter X/Y manually and use the in-app Emergency Stop button (or switch to Xorg for full capture & hotkeys)."));
+  } else if (wayland) {
+    fl_value_set_string_take(
+        map, "statusHeadline",
+        fl_value_new_string("Linux (Wayland / GNOME) • Setup Needed"));
+    fl_value_set_string_take(
+        map, "permissionExplanation",
+        fl_value_new_string(
+            "Wayland isolates apps from X11 clicking. Install ydotool and grant /dev/uinput access "
+            "(or switch to an Ubuntu on Xorg session) to enable clicking."));
+    fl_value_set_string_take(
+        map, "limitationNotice",
+        fl_value_new_string(
+            "Live clicking is disabled until ydotool + /dev/uinput access is configured (see README), "
+            "or you log into an X11/Xorg session."));
   } else if (!xtest_ready) {
     fl_value_set_string_take(
         map, "statusHeadline",
@@ -184,9 +241,7 @@ void MethodCallHandler(FlMethodChannel* channel, FlMethodCall* method_call,
 
   if (std::strcmp(method, "performClick") == 0) {
     bool ok = false;
-#ifdef HAVE_X11_XTEST
-    if (!IsWaylandSession() && args != nullptr &&
-        fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
       FlValue* vx = fl_value_lookup_string(args, "x");
       FlValue* vy = fl_value_lookup_string(args, "y");
       FlValue* vbtn = fl_value_lookup_string(args, "button");
@@ -194,21 +249,26 @@ void MethodCallHandler(FlMethodChannel* channel, FlMethodCall* method_call,
       int y = vy ? static_cast<int>(fl_value_get_int(vy)) : 0;
       const char* btn = vbtn ? fl_value_get_string(vbtn) : "left";
 
-      unsigned int xbtn = 1;
-      if (std::strcmp(btn, "right") == 0) xbtn = 3;
-      else if (std::strcmp(btn, "middle") == 0) xbtn = 2;
+      if (IsWaylandSession()) {
+        ok = PerformWaylandYdotoolClick(x, y, btn ? btn : "left");
+      } else {
+#ifdef HAVE_X11_XTEST
+        unsigned int xbtn = 1;
+        if (std::strcmp(btn, "right") == 0) xbtn = 3;
+        else if (std::strcmp(btn, "middle") == 0) xbtn = 2;
 
-      Display* dpy = XOpenDisplay(nullptr);
-      if (dpy != nullptr) {
-        XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
-        XTestFakeButtonEvent(dpy, xbtn, True, CurrentTime);
-        XTestFakeButtonEvent(dpy, xbtn, False, CurrentTime);
-        XFlush(dpy);
-        XCloseDisplay(dpy);
-        ok = true;
+        Display* dpy = XOpenDisplay(nullptr);
+        if (dpy != nullptr) {
+          XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+          XTestFakeButtonEvent(dpy, xbtn, True, CurrentTime);
+          XTestFakeButtonEvent(dpy, xbtn, False, CurrentTime);
+          XFlush(dpy);
+          XCloseDisplay(dpy);
+          ok = true;
+        }
+#endif
       }
     }
-#endif
     g_autoptr(FlValue) res = fl_value_new_bool(ok);
     fl_method_call_respond_success(method_call, res, nullptr);
     return;
