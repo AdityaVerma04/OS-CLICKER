@@ -1,5 +1,9 @@
 #include "tapflow_plugin.h"
 
+#include <gtk/gtk.h>
+#include <gdk/gdk.h>
+#include <gdk/gdkkeysyms.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -169,7 +173,7 @@ FlValue* BuildCapabilities() {
   fl_value_set_string_take(map, "platform", fl_value_new_string("linux"));
   fl_value_set_string_take(map, "canClick", fl_value_new_bool(can_click));
   fl_value_set_string_take(map, "canCaptureScreenCoordinates",
-                           fl_value_new_bool(xtest_ready));
+                           fl_value_new_bool(true));
   fl_value_set_string_take(map, "canGlobalEmergencyShortcut",
                            fl_value_new_bool(xtest_ready));
   fl_value_set_string_take(map, "requiresExplicitPermission",
@@ -187,12 +191,11 @@ FlValue* BuildCapabilities() {
     fl_value_set_string_take(
         map, "permissionExplanation",
         fl_value_new_string(
-            "Using ydotool (/dev/uinput) for screen-coordinate clicking on Wayland."));
+            "Using ydotool (/dev/uinput) for clicking and TapFlow's fullscreen overlay for coordinate picking."));
     fl_value_set_string_take(
         map, "limitationNotice",
         fl_value_new_string(
-            "Wayland blocks background coordinate capture and global hotkeys. "
-            "Enter X/Y manually and use the in-app Emergency Stop button (or switch to Xorg for full capture & hotkeys)."));
+            "Global hotkeys are restricted by Wayland. Use the in-app Emergency Stop button (or switch to Xorg for Ctrl+Alt+F4)."));
   } else if (wayland) {
     fl_value_set_string_take(
         map, "statusHeadline",
@@ -205,8 +208,7 @@ FlValue* BuildCapabilities() {
     fl_value_set_string_take(
         map, "limitationNotice",
         fl_value_new_string(
-            "Live clicking is disabled until ydotool + /dev/uinput access is configured (see README), "
-            "or you log into an X11/Xorg session."));
+            "You can still use Pick to preview coordinates, or configure ydotool + /dev/uinput (see README) to enable clicking."));
   } else if (!xtest_ready) {
     fl_value_set_string_take(
         map, "statusHeadline",
@@ -226,6 +228,140 @@ FlValue* BuildCapabilities() {
   }
 
   return map;
+}
+
+struct LinuxPickerState {
+  FlMethodCall* method_call = nullptr;
+  GtkWidget* window = nullptr;
+  double hover_x = 0;
+  double hover_y = 0;
+  bool finished = false;
+};
+
+void FinishLinuxPicker(LinuxPickerState* st, bool captured, int x, int y) {
+  if (st->finished) return;
+  st->finished = true;
+  g_capturing = false;
+
+  if (captured) {
+    g_autoptr(FlValue) map = fl_value_new_map();
+    fl_value_set_string_take(map, "x", fl_value_new_int(x));
+    fl_value_set_string_take(map, "y", fl_value_new_int(y));
+    fl_method_call_respond_success(st->method_call, map, nullptr);
+  } else {
+    fl_method_call_respond_success(st->method_call, nullptr, nullptr);
+  }
+  g_object_unref(st->method_call);
+
+  if (st->window != nullptr) {
+    gtk_widget_destroy(st->window);
+    st->window = nullptr;
+  }
+  delete st;
+}
+
+gboolean OnPickerDraw(GtkWidget* widget, cairo_t* cr, gpointer user_data) {
+  auto* st = static_cast<LinuxPickerState*>(user_data);
+  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.32);
+  cairo_paint(cr);
+
+  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  char buf[128];
+  std::snprintf(buf, sizeof(buf),
+                "Click to pick (%d, %d)  |  ESC / Right-click to cancel",
+                static_cast<int>(st->hover_x), static_cast<int>(st->hover_y));
+
+  int tx = static_cast<int>(st->hover_x) + 18;
+  int ty = static_cast<int>(st->hover_y) + 22;
+  int w = gtk_widget_get_allocated_width(widget);
+  int h = gtk_widget_get_allocated_height(widget);
+  if (tx + 340 > w) tx = std::max(12, static_cast<int>(st->hover_x) - 340);
+  if (ty + 34 > h) ty = std::max(28, static_cast<int>(st->hover_y) - 24);
+
+  cairo_set_source_rgba(cr, 0.145, 0.388, 0.922, 0.95);
+  cairo_rectangle(cr, tx - 8, ty - 20, 330, 28);
+  cairo_fill(cr);
+
+  cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+  cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+                         CAIRO_FONT_WEIGHT_BOLD);
+  cairo_set_font_size(cr, 13.0);
+  cairo_move_to(cr, tx, ty);
+  cairo_show_text(cr, buf);
+  return FALSE;
+}
+
+gboolean OnPickerMotion(GtkWidget* widget, GdkEventMotion* event,
+                        gpointer user_data) {
+  auto* st = static_cast<LinuxPickerState*>(user_data);
+  st->hover_x = event->x;
+  st->hover_y = event->y;
+  gtk_widget_queue_draw(widget);
+  return TRUE;
+}
+
+gboolean OnPickerButton(GtkWidget* widget, GdkEventButton* event,
+                        gpointer user_data) {
+  auto* st = static_cast<LinuxPickerState*>(user_data);
+  if (event->button == 1) {
+    FinishLinuxPicker(st, true, static_cast<int>(event->x),
+                      static_cast<int>(event->y));
+  } else {
+    FinishLinuxPicker(st, false, 0, 0);
+  }
+  return TRUE;
+}
+
+gboolean OnPickerKey(GtkWidget* widget, GdkEventKey* event, gpointer user_data) {
+  auto* st = static_cast<LinuxPickerState*>(user_data);
+  if (event->keyval == GDK_KEY_Escape) {
+    FinishLinuxPicker(st, false, 0, 0);
+  }
+  return TRUE;
+}
+
+void StartLinuxCoordinatePicker(FlMethodCall* method_call) {
+  if (g_capturing.exchange(true)) {
+    fl_method_call_respond_success(method_call, nullptr, nullptr);
+    return;
+  }
+
+  auto* st = new LinuxPickerState();
+  st->method_call = static_cast<FlMethodCall*>(g_object_ref(method_call));
+
+  GtkWidget* win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  st->window = win;
+  gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+  gtk_window_set_skip_taskbar_hint(GTK_WINDOW(win), TRUE);
+  gtk_window_set_keep_above(GTK_WINDOW(win), TRUE);
+  gtk_widget_set_app_paintable(win, TRUE);
+
+  GdkScreen* screen = gtk_widget_get_screen(win);
+  GdkVisual* visual = gdk_screen_get_rgba_visual(screen);
+  if (visual != nullptr) {
+    gtk_widget_set_visual(win, visual);
+  }
+
+  gtk_widget_add_events(win, GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK |
+                                 GDK_KEY_PRESS_MASK);
+  g_signal_connect(win, "draw", G_CALLBACK(OnPickerDraw), st);
+  g_signal_connect(win, "motion-notify-event", G_CALLBACK(OnPickerMotion), st);
+  g_signal_connect(win, "button-press-event", G_CALLBACK(OnPickerButton), st);
+  g_signal_connect(win, "key-press-event", G_CALLBACK(OnPickerKey), st);
+
+  gtk_window_fullscreen(GTK_WINDOW(win));
+  gtk_widget_show_all(win);
+
+  GdkWindow* gdk_win = gtk_widget_get_window(win);
+  if (gdk_win != nullptr) {
+    GdkDisplay* display = gdk_window_get_display(gdk_win);
+    GdkCursor* cross = gdk_cursor_new_from_name(display, "crosshair");
+    if (cross != nullptr) {
+      gdk_window_set_cursor(gdk_win, cross);
+      g_object_unref(cross);
+    }
+  }
 }
 
 void MethodCallHandler(FlMethodChannel* channel, FlMethodCall* method_call,
@@ -275,44 +411,7 @@ void MethodCallHandler(FlMethodChannel* channel, FlMethodCall* method_call,
   }
 
   if (std::strcmp(method, "captureNextCoordinate") == 0) {
-#ifdef HAVE_X11_XTEST
-    if (!IsWaylandSession() && !g_capturing.exchange(true)) {
-      g_usleep(350000);
-      Display* dpy = XOpenDisplay(nullptr);
-      if (dpy != nullptr) {
-        Window root = DefaultRootWindow(dpy);
-        XGrabPointer(dpy, root, False, ButtonPressMask, GrabModeAsync,
-                     GrabModeAsync, None, None, CurrentTime);
-        XEvent ev;
-        bool got = false;
-        int rx = 0, ry = 0;
-        for (int i = 0; i < 200; ++i) {
-          if (XPending(dpy) > 0) {
-            XNextEvent(dpy, &ev);
-            if (ev.type == ButtonPress) {
-              rx = ev.xbutton.x_root;
-              ry = ev.xbutton.y_root;
-              got = true;
-              break;
-            }
-          }
-          g_usleep(50000);
-        }
-        XUngrabPointer(dpy, CurrentTime);
-        XCloseDisplay(dpy);
-        g_capturing = false;
-        if (got) {
-          g_autoptr(FlValue) map = fl_value_new_map();
-          fl_value_set_string_take(map, "x", fl_value_new_int(rx));
-          fl_value_set_string_take(map, "y", fl_value_new_int(ry));
-          fl_method_call_respond_success(method_call, map, nullptr);
-          return;
-        }
-      }
-      g_capturing = false;
-    }
-#endif
-    fl_method_call_respond_success(method_call, nullptr, nullptr);
+    StartLinuxCoordinatePicker(method_call);
     return;
   }
 

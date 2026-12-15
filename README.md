@@ -27,7 +27,7 @@
 | **Windows** | Yes (`SendInput`) | Yes (`GetCursorPos` + click) | Yes (`RegisterHotKey`, default `Ctrl+Alt+F4`) | Full support across monitors. |
 | **macOS** | Yes (`CGEvent`) | Yes (`NSEvent` global monitor) | Yes (Carbon `RegisterEventHotKey`) | Requires **Accessibility** permission in System Settings. |
 | **Linux (X11)** | Yes (`XTest`) | Yes (`XGrabPointer`) | Yes (`XGrabKey`) | Requires X11 (`libx11-dev`, `libxtst-dev`). |
-| **Linux (Wayland / GNOME)** | Yes (via `ydotool`) | No (Manual X/Y entry) | No (In-app Stop / GNOME shortcut) | Requires `ydotool` + `/dev/uinput` access (see below). Or log into an **Ubuntu on Xorg** session for full capture & hotkeys. |
+| **Linux (Wayland / GNOME)** | Yes (via `ydotool`) | Yes (Fullscreen GTK overlay) | No (In-app Stop / GNOME shortcut) | Requires `ydotool` + `/dev/uinput` access (see below). Or log into an **Ubuntu on Xorg** session for global hotkeys. |
 | **Android** | Yes (`AccessibilityService`) | No (Manual X/Y entry) | No (In-app + Notification Stop) | Requires explicitly enabling **TapFlow** in Android Accessibility Settings. Includes an ongoing notification with a one-tap **Stop Sequence** button. |
 | **iOS** | **No** | **No** | **No** | **Limited Mode (Sequence Designer Only):** iOS does not permit apps to click inside other apps. Disabled controls stay inactive and are clearly explained. |
 
